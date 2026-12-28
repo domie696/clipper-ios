@@ -129,7 +129,7 @@ jobs:
           assert expected_ori.issubset(ipad_ori), f"Missing iPad orientations: {ipad_ori}"
 
           assert info.get("CFBundleShortVersionString") == "1.0.7", f"Unexpected version: {info.get('CFBundleShortVersionString')}"
-          assert info.get("CFBundleVersion") == "21", f"Unexpected build: {info.get('CFBundleVersion')}"
+          assert info.get("CFBundleVersion") == "22", f"Unexpected build: {info.get('CFBundleVersion')}"
 
           for rel in ["Clipper", "www/index.html", "Assets.car"]:
               assert os.path.exists(os.path.join(app, rel)), f"Missing {rel} in Clipper.app"
