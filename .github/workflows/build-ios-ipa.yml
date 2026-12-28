@@ -1,0 +1,108 @@
+name: Build Clipper iOS IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, ios-build ]
+
+jobs:
+  build-ipa:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Unpack Clipper-iOS-Project.zip
+        run: |
+          if [ ! -f project.yml ] && [ -f Clipper-iOS-Project.zip ]; then
+            unzip -o Clipper-iOS-Project.zip
+          fi
+          ls -la
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build unsigned Release Clipper.app (arm64 iPhoneOS)
+        run: |
+          xcodebuild \
+            -project Clipper.xcodeproj \
+            -scheme Clipper \
+            -sdk iphoneos \
+            -configuration Release \
+            -arch arm64 \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package Clipper-iOS.ipa
+        run: |
+          mkdir -p build/Payload
+          cp -R build/DerivedData/Build/Products/Release-iphoneos/Clipper.app build/Payload/
+          cd build
+          zip -qry ../Clipper-iOS.ipa Payload
+          cd ..
+          ls -lh Clipper-iOS.ipa
+          shasum -a 256 Clipper-iOS.ipa
+          file build/Payload/Clipper.app/Clipper
+
+      - name: Upload Clipper-iOS.ipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Clipper-iOS-ipa
+          path: Clipper-iOS.ipa
+          retention-days: 30
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
