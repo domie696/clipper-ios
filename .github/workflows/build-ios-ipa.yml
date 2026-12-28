@@ -4,23 +4,82 @@ on:
   workflow_dispatch:
   push:
     branches: [ main, ios-build ]
+    paths:
+      - "Clipper-iOS-Project.zip"
+      - "project.yml"
+      - "Sources/**"
+      - "Resources/**"
+      - ".github/workflows/build-ios-ipa.yml"
 
 jobs:
   build-ipa:
-    runs-on: macos-15-intel
+    runs-on: xcode-27
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Unpack Clipper-iOS-Project.zip
+      - name: Unpack Clipper-iOS-Project.zip (if present)
         run: |
-          if [ ! -f project.yml ] && [ -f Clipper-iOS-Project.zip ]; then
-            unzip -o Clipper-iOS-Project.zip
+          if [ -f "Clipper-iOS-Project.zip" ]; then
+            echo "Found Clipper-iOS-Project.zip — unpacking..."
+            unzip -o Clipper-iOS-Project.zip -d _unpacked
+            if [ -f "_unpacked/project.yml" ]; then
+              SRC="_unpacked"
+            else
+              SRC=$(find _unpacked -maxdepth 2 -name "project.yml" -exec dirname {} \; | head -n 1)
+            fi
+            test -n "$SRC" && test -f "$SRC/project.yml"
+            rm -rf project.yml Sources Resources
+            cp -R "$SRC/project.yml" "$SRC/Sources" "$SRC/Resources" .
+            rm -rf _unpacked
           fi
-          ls -la
+          test -f "project.yml"
+          test -d "Sources"
+          test -d "Resources"
+
+      - name: Select Xcode 27.1+ (iOS 27.1+ SDK)
+        run: |
+          ls -d /Applications/Xcode*.app || true
+          echo "Default Xcode:"
+          xcodebuild -version || true
+          python3 - <<'PY'
+          import glob, os, plistlib, re, subprocess, sys
+
+          def parse_ver(app_path):
+              p = os.path.join(app_path, "Contents", "Info.plist")
+              if not os.path.exists(p):
+                  return (0, 0, 0)
+              with open(p, "rb") as f:
+                  v = str(plistlib.load(f).get("CFBundleShortVersionString", "0"))
+              nums = [int(x) for x in re.findall(r"\d+", v)]
+              while len(nums) < 3:
+                  nums.append(0)
+              return tuple(nums[:3])
+
+          candidates = []
+          for app in sorted(glob.glob("/Applications/Xcode*.app")):
+              ver = parse_ver(app)
+              print(f"Found {app}: Xcode {ver}")
+              if ver[0] == 27 and ver[1] >= 1:
+                  candidates.append((ver, app))
+              elif ver[0] > 27:
+                  candidates.append((ver, app))
+
+          if not candidates:
+              print("ERROR: No Xcode >= 27.1 found on runner!", file=sys.stderr)
+              sys.exit(1)
+
+          candidates.sort(reverse=True)
+          best_ver, best_app = candidates[0]
+          print(f"Selecting {best_app} (Xcode {best_ver})")
+          subprocess.check_call(["sudo", "xcode-select", "-s", os.path.join(best_app, "Contents", "Developer")])
+          PY
+          xcodebuild -version
+          xcodebuild -showsdks | grep -i iphoneos || true
 
       - name: Install XcodeGen
-        run: brew install xcodegen
+        run: |
+          command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
 
       - name: Generate Xcode project
         run: xcodegen generate
@@ -39,20 +98,59 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             build
 
-      - name: Package Clipper-iOS.ipa
+      - name: Package & Verify Clipper-iOS.ipa
         run: |
           mkdir -p build/Payload
           cp -R build/DerivedData/Build/Products/Release-iphoneos/Clipper.app build/Payload/
+          python3 - <<'PY'
+          import plistlib, os, re, sys
+          app = "build/Payload/Clipper.app"
+          with open(os.path.join(app, "Info.plist"), "rb") as f:
+              info = plistlib.load(f)
+
+          sdk = str(info.get("DTSDKName", ""))
+          m = re.match(r"^iphoneos(\d+)\.(\d+)", sdk)
+          assert m, f"Unexpected DTSDKName: {sdk!r}"
+          major, minor = int(m.group(1)), int(m.group(2))
+          assert (major == 27 and minor >= 1) or major > 27, f"Expected DTSDKName >= iphoneos27.1, got {sdk!r}"
+
+          fam = info.get("UIDeviceFamily", [])
+          assert 1 in fam and 2 in fam, f"Expected Universal UIDeviceFamily [1,2], got {fam}"
+          assert "UILaunchScreen" in info, "Missing UILaunchScreen in Info.plist"
+          assert info.get("UIRequiresFullScreen") is False, f"Expected UIRequiresFullScreen=False, got {info.get('UIRequiresFullScreen')}"
+
+          ipad_ori = set(info.get("UISupportedInterfaceOrientations~ipad", []))
+          expected_ori = {
+              "UIInterfaceOrientationPortrait",
+              "UIInterfaceOrientationPortraitUpsideDown",
+              "UIInterfaceOrientationLandscapeLeft",
+              "UIInterfaceOrientationLandscapeRight",
+          }
+          assert expected_ori.issubset(ipad_ori), f"Missing iPad orientations: {ipad_ori}"
+
+          assert info.get("CFBundleShortVersionString") == "1.0.7", f"Unexpected version: {info.get('CFBundleShortVersionString')}"
+          assert info.get("CFBundleVersion") == "19", f"Unexpected build: {info.get('CFBundleVersion')}"
+
+          for rel in ["Clipper", "www/index.html", "Assets.car"]:
+              assert os.path.exists(os.path.join(app, rel)), f"Missing {rel} in Clipper.app"
+
+          print("INFO.PLIST & BUNDLE VERIFIED OK:", {
+              k: info.get(k) for k in [
+                  "DTSDKName", "DTXcode", "UIDeviceFamily", "UILaunchScreen",
+                  "UIRequiresFullScreen", "UISupportedInterfaceOrientations~ipad",
+                  "CFBundleShortVersionString", "CFBundleVersion"
+              ]
+          })
+          PY
           cd build
-          zip -qry ../Clipper-iOS.ipa Payload
+          zip -qr ../Clipper-iOS.ipa Payload
           cd ..
           ls -lh Clipper-iOS.ipa
           shasum -a 256 Clipper-iOS.ipa
-          file build/Payload/Clipper.app/Clipper
 
       - name: Upload Clipper-iOS.ipa artifact
         uses: actions/upload-artifact@v4
         with:
           name: Clipper-iOS-ipa
           path: Clipper-iOS.ipa
-          retention-days: 30
+          retention-days: 14
